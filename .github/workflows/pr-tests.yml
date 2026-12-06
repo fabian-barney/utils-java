@@ -76,6 +76,9 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
+          # which the Maven repository artifact below does not contain.
+          cache: maven
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -123,6 +126,9 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
+          # which the Maven repository artifact below does not contain.
+          cache: maven
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -163,6 +169,9 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
+          # which the Maven repository artifact below does not contain.
+          cache: maven
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -209,6 +218,9 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
+          # which the Maven repository artifact below does not contain.
+          cache: maven
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
