@@ -49,7 +49,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-          # Restore the cache that build / java 21 in pr-tests.yml saves; must match
+          # Restore the cache that build / java 21 in pr-tests.yml saves on main; must match
           # MAVEN_CACHE_DEPENDENCY_PATH there (#153). Only that job saves it.
           cache-dependency-path: |
             **/pom.xml

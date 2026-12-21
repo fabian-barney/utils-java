@@ -7,13 +7,22 @@ on:
       - synchronize
       - reopened
       - ready_for_review
+  # A cache saved by a pull_request run is visible only to that PR. A run on main saves it in the
+  # default-branch scope, which every PR and the release tag can restore (#148).
+  push:
+    branches:
+      - main
+  # GitHub evicts a cache that no run has restored for 7 days. Twice a week keeps the default-branch
+  # cache, above all the Maven wrapper distribution, warm for the next PR (#148).
+  schedule:
+    - cron: "23 4 * * 1,4"
 
 permissions:
   contents: read
 
 concurrency:
   group: pr-tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Files that key the Maven dependency cache: the POMs, the wrapper properties that pin the Maven
@@ -30,7 +39,7 @@ env:
 jobs:
   build:
     name: build / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -85,7 +94,9 @@ jobs:
           ./mvnw -B -ntp -N -P!quality-gates-all "${dependency_plugin}:get" -Dartifact="org.junit.platform:junit-platform-launcher:${junit_version}"
           ./mvnw -B -ntp -N -P!quality-gates-all "${dependency_plugin}:get" -Dartifact="org.apache.maven.surefire:surefire-junit-platform:${surefire_version}"
 
+      # A scheduled run only refreshes the cache; no downstream job runs to use these.
       - name: Upload Maven repository
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/upload-artifact@v7
         with:
           name: maven-repository-java-${{ matrix.java }}
@@ -93,6 +104,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload build outputs
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/upload-artifact@v7
         with:
           name: build-target-java-${{ matrix.java }}
@@ -101,7 +113,7 @@ jobs:
 
   test-unit:
     name: test / unit / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
     runs-on: ubuntu-latest
@@ -153,7 +165,7 @@ jobs:
 
   package:
     name: package / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
@@ -199,7 +211,7 @@ jobs:
 
   quality-crap-utils-java:
     name: verify / quality-crap-utils-java / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
@@ -251,7 +263,7 @@ jobs:
 
   quality-cognitive-utils-java:
     name: verify / quality-cognitive-utils-java / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
