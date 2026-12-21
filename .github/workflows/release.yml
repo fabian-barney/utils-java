@@ -49,6 +49,13 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          # Restore the cache that build / java 21 in pr-tests.yml saves; must match
+          # MAVEN_CACHE_DEPENDENCY_PATH there (#153). Only that job saves it.
+          cache-dependency-path: |
+            **/pom.xml
+            **/.mvn/wrapper/maven-wrapper.properties
+            .github/workflows/pr-tests.yml
+          cache-read-only: true
 
       - name: Verify signing and publishing configuration
         shell: bash
