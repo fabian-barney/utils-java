@@ -7,18 +7,42 @@ on:
       - synchronize
       - reopened
       - ready_for_review
+  # A cache saved by a pull_request run is visible only to that PR. A run on main saves it in the
+  # default-branch scope, which every PR and the release tag can restore (#148).
+  push:
+    branches:
+      - main
+  # GitHub evicts a cache that no run has restored for 7 days. Twice a week keeps the default-branch
+  # cache, above all the Maven wrapper distribution, warm for the next PR (#148).
+  schedule:
+    - cron: "23 4 * * 1,4"
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-tests-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a PR cancels its older run. Runs on main and scheduled runs each get a group of
+  # their own: GitHub keeps one pending run per group and cancels the older one, so a shared group
+  # could drop the pending run of a merge (#148).
+  group: pr-tests-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+
+env:
+  # Files that key the Maven dependency cache: the POMs, the wrapper properties that pin the Maven
+  # version, and this workflow, which defines what the build job resolves and primes. A Maven
+  # upgrade or a priming change then starts a fresh cache instead of restoring one that lacks what
+  # the new setup needs (#153). Only build / java 21 saves this cache; every other job restores it
+  # read-only, so a partial repository is never saved. If this file moves, update the path here and
+  # in release.yml, because hashFiles silently skips a path that matches nothing.
+  MAVEN_CACHE_DEPENDENCY_PATH: |
+    **/pom.xml
+    **/.mvn/wrapper/maven-wrapper.properties
+    .github/workflows/pr-tests.yml
 
 jobs:
   build:
     name: build / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -36,6 +60,10 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
+          cache-dependency-path: ${{ env.MAVEN_CACHE_DEPENDENCY_PATH }}
+          # One writer: the key does not hold the JDK, and both builds resolve the same artifacts.
+          # This also saves the Maven wrapper distribution, which setup-java keys separately.
+          cache-read-only: ${{ matrix.java != '21' }}
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -43,7 +71,35 @@ jobs:
       - name: Build
         run: ./mvnw -B -ntp -P!quality-gates-all,nullaway -DskipTests install
 
+      # build / java 21 is the only job that saves the Maven cache, and each downstream job starts
+      # from its own JDK's build repository. So both builds also resolve what the downstream jobs
+      # and the release use beyond this build: the crap-java and cognitive-java gates, the release
+      # profile and the JUnit Platform test providers. Naming quality-gates-all keeps it active
+      # next to the other profiles.
+      - name: Prime Maven cache
+        run: |
+          evaluate() {
+            ./mvnw -B -ntp -N -P!quality-gates-all org.apache.maven.plugins:maven-help-plugin:3.6.0:evaluate \
+              "-Dexpression=$1" -q -DforceStdout | tail -n 1
+          }
+          junit_version="$(evaluate junit.version)"
+          surefire_version="$(evaluate maven.surefire.plugin.version)"
+          for version_variable in junit_version surefire_version; do
+            resolved_version="${!version_variable}"
+            if [[ -z "${resolved_version}" || "${resolved_version}" == null* || "${resolved_version}" == *[[:space:]]* ]]; then
+              echo "::error::Maven property evaluation returned an invalid ${version_variable}: '${resolved_version}'" >&2
+              exit 1
+            fi
+          done
+          dependency_plugin="org.apache.maven.plugins:maven-dependency-plugin:3.11.0"
+          ./mvnw -B -ntp -Pquality-gates-all,nullaway,release -DskipTests -DincludePluginDependencies=true \
+            "${dependency_plugin}:go-offline"
+          ./mvnw -B -ntp -N -P!quality-gates-all "${dependency_plugin}:get" -Dartifact="org.junit.platform:junit-platform-launcher:${junit_version}"
+          ./mvnw -B -ntp -N -P!quality-gates-all "${dependency_plugin}:get" -Dartifact="org.apache.maven.surefire:surefire-junit-platform:${surefire_version}"
+
+      # A scheduled run only refreshes the cache; no downstream job runs to use these.
       - name: Upload Maven repository
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/upload-artifact@v7
         with:
           name: maven-repository-java-${{ matrix.java }}
@@ -51,6 +107,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload build outputs
+        if: ${{ github.event_name != 'schedule' }}
         uses: actions/upload-artifact@v7
         with:
           name: build-target-java-${{ matrix.java }}
@@ -59,7 +116,7 @@ jobs:
 
   test-unit:
     name: test / unit / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
     runs-on: ubuntu-latest
@@ -81,6 +138,8 @@ jobs:
           # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
           # which the Maven repository artifact below does not contain.
           cache: maven
+          cache-dependency-path: ${{ env.MAVEN_CACHE_DEPENDENCY_PATH }}
+          cache-read-only: true
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -109,7 +168,7 @@ jobs:
 
   package:
     name: package / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
@@ -132,6 +191,8 @@ jobs:
           # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
           # which the Maven repository artifact below does not contain.
           cache: maven
+          cache-dependency-path: ${{ env.MAVEN_CACHE_DEPENDENCY_PATH }}
+          cache-read-only: true
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -153,7 +214,7 @@ jobs:
 
   quality-crap-utils-java:
     name: verify / quality-crap-utils-java / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
@@ -176,6 +237,8 @@ jobs:
           # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
           # which the Maven repository artifact below does not contain.
           cache: maven
+          cache-dependency-path: ${{ env.MAVEN_CACHE_DEPENDENCY_PATH }}
+          cache-read-only: true
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
@@ -203,7 +266,7 @@ jobs:
 
   quality-cognitive-utils-java:
     name: verify / quality-cognitive-utils-java / java ${{ matrix.java }}
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     needs:
       - build
       - test-unit
@@ -226,6 +289,8 @@ jobs:
           # Also restores the Maven wrapper distribution (~/.m2/wrapper/dists),
           # which the Maven repository artifact below does not contain.
           cache: maven
+          cache-dependency-path: ${{ env.MAVEN_CACHE_DEPENDENCY_PATH }}
+          cache-read-only: true
 
       - name: Set Maven wrapper permissions
         run: chmod +x mvnw
