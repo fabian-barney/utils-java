@@ -21,8 +21,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new push to a PR cancels its older run. Runs on main and scheduled runs each get a group of
+  # their own: GitHub keeps one pending run per group and cancels the older one, so a shared group
+  # could drop the pending run of a merge (#148).
+  group: pr-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   # Files that key the Maven dependency cache: the POMs, the wrapper properties that pin the Maven
